@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Light Wars AR</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      background: #05070d; color: #eef6ff;
+      font-family: system-ui, -apple-system, sans-serif;
+      touch-action: none;
+    }
+    #video {
+      position: fixed; inset: 0; width: 100%; height: 100%;
+      object-fit: cover; transform: scaleX(-1); z-index: 1; display: none;
+    }
+    #fallbackBg {
+      position: fixed; inset: 0; z-index: 1;
+      background: radial-gradient(circle at 50% 45%, #112240 0%, #070b14 65%, #030509 100%);
+    }
+    #gameCanvas {
+      position: fixed; inset: 0; width: 100%; height: 100%;
+      z-index: 2; cursor: crosshair;
+    }
+    #hud {
+      position: fixed; top: 14px; left: 14px; right: 14px; z-index: 4;
+      display: flex; justify-content: space-between; align-items: center;
+      pointer-events: none; gap: 10px;
+    }
+    .pill {
+      background: rgba(8, 14, 28, 0.72);
+      border: 1px solid rgba(79, 209, 255, 0.45);
+      backdrop-filter: blur(8px);
+      padding: 8px 14px; border-radius: 999px;
+      font-weight: 700; font-size: 14px; letter-spacing: 0.4px;
+      box-shadow: 0 0 18px rgba(0, 200, 255, 0.18);
+    }
+    #overlay {
+      position: fixed; inset: 0; z-index: 5;
+      display: flex; align-items: center; justify-content: center;
+      background: rgba(4, 7, 15, 0.84); backdrop-filter: blur(10px);
+      padding: 20px;
+    }
+    .card {
+      width: 100%; max-width: 420px; text-align: center;
+      background: rgba(12, 20, 38, 0.92);
+      border: 1px solid rgba(64, 214, 255, 0.45);
+      border-radius: 22px; padding: 28px 22px;
+      box-shadow: 0 0 40px rgba(0, 210, 255, 0.22);
+    }
+    h1 {
+      font-size: 30px; letter-spacing: 2px; margin-bottom: 8px;
+      color: #5ee6ff; text-shadow: 0 0 18px rgba(94, 230, 255, 0.65);
+    }
+    p { color: #b7cde6; font-size: 14px; line-height: 1.5; margin-bottom: 18px; }
+    .btn {
+      width: 100%; padding: 14px 18px; border: none; border-radius: 14px;
+      font-size: 16px; font-weight: 800; letter-spacing: 0.6px;
+      cursor: pointer; margin-top: 8px;
+      background: linear-gradient(90deg, #00d4ff, #3b82f6);
+      color: #03101e; box-shadow: 0 0 24px rgba(0, 212, 255, 0.45);
+    }
+    .btn.secondary {
+      background: rgba(255, 255, 255, 0.08);
+      color: #dceeff; border: 1px solid rgba(255,255,255,0.18);
+      box-shadow: none; font-size: 13px; padding: 10px 14px;
+    }
+    #statusMsg { margin-top: 12px; font-size: 12px; color: #ff9e9e; min-height: 18px; }
+  </style>
+</head>
+<body>
+  <video id="video" autoplay playsinline muted></video>
+  <div id="fallbackBg"></div>
+  <canvas id="gameCanvas"></canvas>
+
+  <div id="hud">
+    <div class="pill">SCORE: <span id="scoreEl">0</span></div>
+    <div class="pill">HP: <span id="hpEl">100</span></div>
+    <div class="pill">WAVE: <span id="waveEl">1</span></div>
+  </div>
+
+  <div id="overlay">
+    <div class="card">
+      <h1 id="titleEl">LIGHT WARS AR</h1>
+      <p id="descEl">Camera access is required to lock onto glowing drones in your space. Tap targets to fire plasma beams.</p>
+      <button class="btn" id="startCamBtn">ALLOW CAMERA & PLAY</button>
+      <button class="btn secondary" id="fallbackBtn">Play Without Camera (Sim Mode)</button>
+      <div id="statusMsg"></div>
+    </div>
+  </div>
+
+  <script>
+    const video = document.getElementById('video');
+    const fallbackBg = document.getElementById('fallbackBg');
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const overlay = document.getElementById('overlay');
+    const titleEl = document.getElementById('titleEl');
+    const descEl = document.getElementById('descEl');
+    const statusMsg = document.getElementById('statusMsg');
+    const scoreEl = document.getElementById('scoreEl');
+    const hpEl = document.getElementById('hpEl');
+    const waveEl = document.getElementById('waveEl');
+
+    let w = 0, h = 0, dpr = 1;
+    function resize() {
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      w = window.innerWidth; h = window.innerHeight;
+      canvas.width = w * dpr; canvas.height = h * dpr;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    let audioCtx = null;
+    function playLaser() {
+      try {
+        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const o = audioCtx.createOscillator();
+        const g = audioCtx.createGain();
+        o.type = 'sawtooth';
+        o.frequency.setValueAtTime(920, audioCtx.currentTime);
+        o.frequency.exponentialRampToValueAtTime(140, audioCtx.currentTime + 0.12);
+        g.gain.setValueAtTime(0.12, audioCtx.currentTime);
+        g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.12);
+        o.connect(g); g.connect(audioCtx.destination);
+        o.start(); o.stop(audioCtx.currentTime + 0.13);
+      } catch (_) {}
+    }
+
+    function playHit() {
+      try {
+        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const o = audioCtx.createOscillator();
+        const g = audioCtx.createGain();
+        o.type = 'triangle';
+        o.frequency.setValueAtTime(220, audioCtx.currentTime);
+        o.frequency.exponentialRampToValueAtTime(45, audioCtx.currentTime + 0.18);
+        g.gain.setValueAtTime(0.18, audioCtx.currentTime);
+        g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.18);
+        o.connect(g); g.connect(audioCtx.destination);
+        o.start(); o.stop(audioCtx.currentTime + 0.19);
+      } catch (_) {}
+    }
+
+    let running = false, score = 0, hp = 100, wave = 1, kills = 0;
+    let targets = [], beams = [], particles = [], spawnTimer = 0;
+
+    function resetGame() {
+      score = 0; hp = 100; wave = 1; kills = 0;
+      targets = []; beams = []; particles = []; spawnTimer = 0;
+      scoreEl.textContent = score; hpEl.textContent = hp; waveEl.textContent = wave;
+    }
+
+    function spawnTarget() {
+      const margin = 60;
+      const radius = 26 + Math.random() * 14;
+      targets.push({
+        x: margin + Math.random() * (w - margin * 2),
+        y: margin + 40 + Math.random() * (h - margin * 2 - 60),
+        vx: (Math.random() - 0.5) * (1.6 + wave * 0.35),
+        vy: (Math.random() - 0.5) * (1.6 + wave * 0.35),
+        r: radius,
+        life: 1,
+        hue: Math.random() > 0.5 ? 190 : 325
+      });
+    }
+
+    function spawnExplosion(x, y, hue) {
+      for (let i = 0; i < 16; i++) {
+        const a = (Math.PI * 2 * i) / 16 + Math.random() * 0.3;
+        const sp = 2 + Math.random() * 5;
+        particles.push({
+          x, y,
+          vx: Math.cos(a) * sp,
+          vy: Math.sin(a) * sp,
+          alpha: 1,
+          hue
+        });
+      }
+    }
+
+    function fireAt(x, y) {
+      if (!running) return;
+      playLaser();
+      beams.push({ x1: w * 0.5, y1: h - 10, x2: x, y2: y, alpha: 1 });
+
+      let hitAny = false;
+      for (let i = targets.length - 1; i >= 0; i--) {
+        const t = targets[i];
+        const dist = Math.hypot(x - t.x, y - t.y);
+        if (dist <= t.r + 14) {
+          hitAny = true;
+          spawnExplosion(t.x, t.y, t.hue);
+          targets.splice(i, 1);
+          score += 100 * wave;
+          kills++;
+          wave = 1 + Math.floor(kills / 8);
+          scoreEl.textContent = score;
+          waveEl.textContent = wave;
+          break;
+        }
+      }
+      if (hitAny) playHit();
+    }
+
+    canvas.addEventListener('pointerdown', (e) => {
+      const rect = canvas.getBoundingClientRect();
+      fireAt(e.clientX - rect.left, e.clientY - rect.top);
+    });
+
+    async function startWithCamera() {
+      statusMsg.textContent = 'Requesting camera permission...';
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        statusMsg.textContent = 'Camera API unavailable here. Use HTTPS or Sim Mode.';
+        return;
+      }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' } },
+          audio: false
+        });
+        video.srcObject = stream;
+        video.style.display = 'block';
+        fallbackBg.style.display = 'none';
+        statusMsg.textContent = '';
+        resetGame();
+        overlay.style.display = 'none';
+        running = true;
+      } catch (err) {
+        statusMsg.textContent = 'Permission denied or blocked. Tap "Allow Camera & Play" again or use Sim Mode.';
+      }
+    }
+
+    function startSim() {
+      video.style.display = 'none';
+      fallbackBg.style.display = 'block';
+      statusMsg.textContent = '';
+      resetGame();
+      overlay.style.display = 'none';
+      running = true;
+    }
+
+    document.getElementById('startCamBtn').addEventListener('click', startWithCamera);
+    document.getElementById('fallbackBtn').addEventListener('click', startSim);
+
+    function loop() {
+      ctx.clearRect(0, 0, w, h);
+
+      if (running) {
+        spawnTimer++;
+        const interval = Math.max(24, 65 - wave * 5);
+        if (spawnTimer >= interval && targets.length < 7 + wave) {
+          spawnTarget();
+          spawnTimer = 0;
+        }
+
+        for (let i = targets.length - 1; i >= 0; i--) {
+          const t = targets[i];
+          t.x += t.vx; t.y += t.vy;
+          if (t.x < t.r || t.x > w - t.r) t.vx *= -1;
+          if (t.y < t.r + 50 || t.y > h - t.r - 40) t.vy *= -1;
+          t.life -= 0.0028 + wave * 0.0004;
+
+          ctx.save();
+          ctx.strokeStyle = `hsla(${t.hue}, 100%, 65%, 0.95)`;
+          ctx.fillStyle = `hsla(${t.hue}, 100%, 55%, 0.22)`;
+          ctx.lineWidth = 3;
+          ctx.shadowColor = `hsla(${t.hue}, 100%, 60%, 0.9)`;
+          ctx.shadowBlur = 18;
+          ctx.beginPath();
+          ctx.arc(t.x, t.y, t.r, 0, Math.PI * 2);
+          ctx.fill(); ctx.stroke();
+
+          ctx.beginPath();
+          ctx.arc(t.x, t.y, t.r * 0.42, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+
+          if (t.life <= 0) {
+            targets.splice(i, 1);
+            hp = Math.max(0, hp - 12);
+            hpEl.textContent = hp;
+            if (hp <= 0) {
+              running = false;
+              titleEl.textContent = 'GAME OVER';
+              descEl.textContent = `Final Score: ${score} · Wave ${wave}`;
+              document.getElementById('startCamBtn').textContent = 'PLAY AGAIN (CAMERA)';
+              overlay.style.display = 'flex';
+            }
+          }
+        }
+
+        for (let i = beams.length - 1; i >= 0; i--) {
+          const b = beams[i];
+          ctx.save();
+          ctx.strokeStyle = `rgba(94, 230, 255, ${b.alpha})`;
+          ctx.lineWidth = 4;
+          ctx.shadowColor = '#00e5ff';
+          ctx.shadowBlur = 16;
+          ctx.beginPath();
+          ctx.moveTo(b.x1, b.y1);
+          ctx.lineTo(b.x2, b.y2);
+          ctx.stroke();
+          ctx.restore();
+          b.alpha -= 0.14;
+          if (b.alpha <= 0) beams.splice(i, 1);
+        }
+
+        for (let i = particles.length - 1; i >= 0; i--) {
+          const p = particles[i];
+          p.x += p.vx; p.y += p.vy; p.alpha -= 0.04;
+          ctx.fillStyle = `hsla(${p.hue}, 100%, 65%, ${p.alpha})`;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
+          ctx.fill();
+          if (p.alpha <= 0) particles.splice(i, 1);
+        }
+      }
+
+      requestAnimationFrame(loop);
+    }
+    loop();
+  </script>
+</body>
+</html>
